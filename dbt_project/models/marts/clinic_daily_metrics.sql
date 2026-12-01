@@ -1,3 +1,6 @@
+{{ config(post_hook="{{ create_clinic_marts(this) }}") }}
+-- depends_on: {{ ref('dim_clinic') }}  (read by the post-hook that builds the clinic marts)
+
 -- Network-wide product mart: one row per clinic per local appointment date.
 -- This is the contract in README.md. The per-clinic sharing marts are copies
 -- of this table split by clinic (see macros/create_clinic_marts.sql).

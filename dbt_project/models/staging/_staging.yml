@@ -1,0 +1,56 @@
+version: 2
+
+models:
+  - name: stg_clinics
+    description: One row per clinic, trimmed.
+    columns:
+      - name: clinic_id
+        data_tests: [not_null, unique]
+      - name: timezone
+        description: IANA timezone. Needed to place appointments on the clinic's calendar.
+        data_tests:
+          - not_null
+
+  - name: stg_booking_events
+    description: >
+      One row per distinct booking event. Redelivered copies (same booking,
+      type, occurred_at and appointment_start) are collapsed into one row;
+      delivery_count records how many copies arrived.
+    columns:
+      - name: booking_id
+        data_tests: [not_null]
+      - name: clinic_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_clinics')
+                field: clinic_id
+              config:
+                severity: warn   # Known quirk: C999 is not in clinics.csv.
+      - name: event_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [booked, rescheduled, cancelled, arrived, no_show]
+              config:
+                severity: warn   # A new event type is ignored by the model until we decide what it means.
+      - name: occurred_at
+        data_tests: [not_null]
+      - name: appointment_start
+        description: Set on booked and rescheduled events only.
+        data_tests:
+          - not_null:
+              config:
+                where: "event_type in ('booked', 'rescheduled')"
+                severity: warn
+      - name: patient_id
+        description: Pseudonymous. Kept for internal use; never exposed in a mart.
+      - name: delivery_count
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "delivery_count = 1"
+              config:
+                severity: warn   # Known quirk: redelivered events. Handled by dedup, monitored here.

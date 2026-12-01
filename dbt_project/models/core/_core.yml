@@ -1,0 +1,93 @@
+version: 2
+
+models:
+  - name: dim_clinic
+    description: >
+      Clinic dimension. Includes an "unknown member" row for any clinic_id seen
+      in events but missing from clinics.csv (is_known_clinic = false).
+    columns:
+      - name: clinic_id
+        data_tests: [not_null, unique]
+      - name: is_known_clinic
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true]
+              config:
+                severity: warn   # Known quirk: bookings for clinic C999.
+      - name: timezone
+        data_tests:
+          - not_null:
+              config:
+                where: is_known_clinic
+
+  - name: fct_bookings
+    description: >
+      Accumulating snapshot fact, one row per booking with its latest
+      appointment time and outcome. Rules are in the model header and NOTES.md.
+      Contains patient_id, so it must not be shared outside the data team.
+    columns:
+      - name: booking_id
+        data_tests: [not_null, unique]
+      - name: clinic_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_clinic')
+                field: clinic_id
+      - name: outcome
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [open, cancelled, arrived, no_show]
+      - name: booked_event_count
+        description: Distinct booked events. Should be exactly 1.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "booked_event_count = 1"
+              config:
+                severity: warn   # 0 means no lead time; >1 means a second booking with a different payload.
+      - name: distinct_outcome_count
+        description: Different outcome types seen. More than 1 means conflicting outcomes; we keep the latest.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "distinct_outcome_count <= 1"
+              config:
+                severity: warn
+      - name: clinic_id_count
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "clinic_id_count = 1"
+              config:
+                severity: warn   # A booking that moves clinic would be dated with the first clinic.
+      - name: appointment_start_utc
+        data_tests:
+          - not_null:
+              config:
+                severity: warn   # Without it a booking can't be dated and is left out of the mart.
+      - name: lead_time_days
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "lead_time_days >= 0"
+              config:
+                severity: warn
+      - name: is_rescheduled_after_outcome
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "not is_rescheduled_after_outcome"
+              config:
+                severity: warn
+      - name: is_cancelled_after_start
+        description: Cancelled after the appointment had started. Possibly a no-show recorded as a cancellation.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "not is_cancelled_after_start"
+              config:
+                severity: warn

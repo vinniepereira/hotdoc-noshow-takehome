@@ -2,7 +2,21 @@ version: 2
 
 models:
   - name: clinic_daily_metrics
-    description: One row per clinic per appointment date. Definitions are in README.md.
+    description: >
+      Network product mart. One row per clinic per appointment date in the
+      clinic's timezone, for dates with at least one booking. Definitions are
+      in README.md. A post-hook copies each clinic's rows into its own
+      clinic_<id> schema for sharing (macros/clinic_marts.sql).
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "cancelled + attended + no_shows <= total_bookings"
+      - expression_is_true:
+          arguments:
+            expression: "no_show_rate between 0 and 1"
+      - expression_is_true:
+          arguments:
+            expression: "(attended + no_shows = 0) = (no_show_rate is null)"
     columns:
       - name: clinic_id
         data_tests: [not_null]
@@ -11,7 +25,10 @@ models:
       - name: total_bookings
         data_tests: [not_null]
       - name: cancelled
+        data_tests: [not_null]
       - name: attended
+        data_tests: [not_null]
       - name: no_shows
+        data_tests: [not_null]
       - name: no_show_rate
       - name: avg_lead_time_days
