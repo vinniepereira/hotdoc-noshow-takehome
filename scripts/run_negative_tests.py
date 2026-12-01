@@ -3,9 +3,10 @@
 
 A test that has never failed proves little. Each scenario below breaks a freshly
 built warehouse on purpose (a leaked row, a dropped row, an extra clinic
-schema, a patient column) and checks that the matching dbt test fails. A last
-scenario runs the whole pipeline on a copy of the data with planted edge cases
-and checks that the build passes and the independent recount still matches.
+schema, a patient column) and checks that the matching dbt test fails. Then it runs
+the whole pipeline on a copy of the data with planted edge cases, and finally
+one-row probes that each break a data dictionary rule: every run must still
+write the CSV, the recount must match, and the matching test must warn.
 
 Run from the repository root:  python scripts/run_negative_tests.py
 """
@@ -64,30 +65,57 @@ neg11,bk_neg_afteroutcome,C001,,rescheduled,2026-03-14T00:00:00Z,2026-03-14T00:0
 LIFECYCLE_TESTS = ["accepted_values_fct_bookings_first_event_type", "has_events_after_outcome"]
 EDGE_CASE_CLINIC = "C013,Empty Clinic,Hobart,TAS,Australia/Hobart\n"
 
-# Rows that break the data dictionary's rules, each aimed at one test. The
-# booked event with no patient is an error, so dbt skips everything built from
-# staging; that is the intended protection, and why lifecycle rules are tested
-# in the edge-case build instead.
-RULE_BREAKING_EVENTS = """\
-v1,bk_v1,C001,,booked,2026-03-10T00:00:00Z,2026-03-10T00:01:00Z,2026-03-12T01:00:00Z
-v2,bk_v1,C001,pt_v1,arrived,2026-03-12T01:05:00Z,2026-03-12T01:06:00Z,2026-03-12T01:00:00Z
-v3,bk_v3,C001,pt_v3,booked,2026-03-10 09:00:00,2026-03-10T09:01:00Z,2026-03-13T01:00:00Z
-v4,bk_v4,C001,pt_v4,booked,2026-03-10T10:00:00Z,2026-03-10T09:00:00Z,2026-03-13T02:00:00Z
-v1,bk_v5,C001,pt_v5,booked,2026-03-10T11:00:00Z,2026-03-10T11:01:00Z,2026-03-13T03:00:00Z
-v10,bk_v10,C001,pt_v10,booked,2026-06-01T00:00:00Z,2026-06-01T00:01:00Z,2026-06-02T00:00:00Z
-"""
-RULE_BREAKING_CLINICS = ("C014,Bad State Clinic,Nowhere,XX,Australia/Hobart\n"
-                         "C015,Bad Timezone Clinic,Hobart,TAS,Australia/Atlantis\n")
-RULE_TESTS = [
-    "patient_id_set_on_booked_events",
-    "patient_id_only_on_booked_events",
-    "appointment_start_only_on_scheduling_events",
-    "source_timestamps_are_utc_iso8601",
-    "ingested_after_occurred",
-    "unique_stg_booking_events_event_id",
-    "days_with_no_ingested_events",
-    "accepted_values_stg_clinics_state",
-    "clinic_timezones_are_valid",
+# One-row probes. Each breaks one rule in a copy of the data. The run must
+# still write the CSV, the recount must still match, and the named test must
+# warn. (event rows, clinic rows, test that must warn)
+B = "2026-03-10T00:00:00Z"
+PROBES = [
+    ("Booked event with no patient_id",
+     f"p1,bk_p1,C001,,booked,{B},{B},2026-03-12T01:00:00Z\n", "", "patient_id_set_on_booked_events"),
+    ("Arrived event carrying a patient and an appointment time",
+     f"p2,bk_p2,C001,pt_p2,booked,{B},{B},2026-03-12T01:00:00Z\n"
+     "p2b,bk_p2,C001,pt_p2,arrived,2026-03-12T01:05:00Z,2026-03-12T01:06:00Z,2026-03-12T01:00:00Z\n",
+     "", "patient_id_only_on_booked_events"),
+    ("Same event_id on two different events",
+     f"p3,bk_p3,C001,pt_p3,booked,{B},{B},2026-03-12T01:00:00Z\n"
+     f"p3,bk_p3b,C001,pt_p3b,booked,{B},{B},2026-03-12T02:00:00Z\n", "", "unique_stg_booking_events_event_id"),
+    ("Empty occurred_at",
+     f"p4,bk_p4,C001,pt_p4,booked,,{B},2026-03-12T01:00:00Z\n", "", "no_rejected_events"),
+    ("Empty ingested_at",
+     f"p5,bk_p5,C001,pt_p5,booked,{B},,2026-03-12T01:00:00Z\n", "", "not_null_stg_booking_events_ingested_at"),
+    ("Unparseable timestamp",
+     f"p6,bk_p6,C001,pt_p6,booked,not-a-date,{B},2026-03-12T01:00:00Z\n", "", "no_rejected_events"),
+    ("Timestamp with no Z suffix",
+     f"p7,bk_p7,C001,pt_p7,booked,2026-03-10 09:00:00,{B},2026-03-12T01:00:00Z\n", "",
+     "source_timestamps_are_utc_iso8601"),
+    ("Event received before it happened",
+     f"p8,bk_p8,C001,pt_p8,booked,2026-03-10T10:00:00Z,{B},2026-03-12T01:00:00Z\n", "", "ingested_after_occurred"),
+    ("Event ingested weeks after the rest of the feed",
+     "p9,bk_p9,C001,pt_p9,booked,2026-06-01T00:00:00Z,2026-06-01T00:01:00Z,2026-06-02T00:00:00Z\n", "",
+     "days_with_no_ingested_events"),
+    ("Clinic with a blank timezone",
+     f"p10,bk_p10,C015,pt_p10,booked,{B},{B},2026-03-12T01:00:00Z\n", "C015,Blank Tz Clinic,Hobart,TAS,\n",
+     "clinic_timezones_are_valid"),
+    ("Clinic with a misspelt timezone",
+     f"p11,bk_p11,C016,pt_p11,booked,{B},{B},2026-03-12T01:00:00Z\n", "C016,Bad Tz Clinic,Hobart,TAS,Australia/Atlantis\n",
+     "clinic_timezones_are_valid"),
+    ("Clinic with state XX",
+     "", "C017,Bad State Clinic,Nowhere,XX,Australia/Hobart\n", "accepted_values_stg_clinics_state"),
+    ("Clinic listed twice",
+     "", "C001,Lyrebird Hollow Medical,Melbourne,VIC,Australia/Melbourne\n", "source_clinic_ids_are_unique"),
+    ("Clinic ID with a hyphen",
+     f"p14,bk_p14,C-013,pt_p14,booked,{B},{B},2026-03-12T01:00:00Z\n", "C-013,Hyphen Clinic,Hobart,TAS,Australia/Hobart\n",
+     None),
+    ("Two clinic IDs that map to the same schema name",
+     f"p15,bk_p15,C-018,pt_p15,booked,{B},{B},2026-03-12T01:00:00Z\n"
+     f"p15b,bk_p15b,C_018,pt_p15b,booked,{B},{B},2026-03-12T02:00:00Z\n",
+     "C-018,Hyphen Clinic,Hobart,TAS,Australia/Hobart\nC_018,Underscore Clinic,Hobart,TAS,Australia/Hobart\n",
+     "known_clinics_are_shareable"),
+    ("Lower-case clinic ID in events",
+     f"p16,bk_p16,c002,pt_p16,booked,{B},{B},2026-03-12T01:00:00Z\n", "", None),
+    ("Clinic ID containing a quote",
+     f"p17,bk_p17,C'19,pt_p17,booked,{B},{B},2026-03-12T01:00:00Z\n", "C'19,Quote Clinic,Hobart,TAS,Australia/Hobart\n",
+     None),
 ]
 
 
@@ -143,26 +171,26 @@ def main() -> int:
         print(f"  {'ok  ' if ok else 'MISS'}  Edge-case dataset builds and recount matches: "
               f"{recount.stdout.strip().splitlines()[-1]}")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        copy = Path(tmp) / "repo"
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", ".venv", "output", "target", "logs",
-                                                                  "warehouse.duckdb*"))
-        with open(copy / "data" / "booking_events.csv", "a") as f:
-            f.write(RULE_BREAKING_EVENTS)
-        with open(copy / "data" / "clinics.csv", "a") as f:
-            f.write(RULE_BREAKING_CLINICS)
-        result = subprocess.run(
-            [sys.executable, "-m", "dbt.cli.main", "build", "--project-dir", str(copy / "dbt_project"),
-             "--profiles-dir", str(copy / "dbt_project")],
-            cwd=copy / "dbt_project", capture_output=True, text=True,
-        )
-        lines = result.stdout.splitlines()
-        for name in RULE_TESTS:
-            ok = any(name in line and any(w in line for w in ("WARN ", "FAIL ", "ERROR ")) and "START" not in line
-                     for line in lines)
+    for title, event_rows, clinic_rows, warning in PROBES:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "repo"
+            shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", ".venv", "output", "target", "logs",
+                                                                      "warehouse.duckdb*"))
+            with open(copy / "data" / "booking_events.csv", "a") as f:
+                f.write(event_rows)
+            with open(copy / "data" / "clinics.csv", "a") as f:
+                f.write(clinic_rows)
+            run = subprocess.run([sys.executable, "run.py"], cwd=copy, capture_output=True, text=True)
+            wrote = run.returncode == 0 and (copy / "output" / "clinic_daily_metrics.csv").exists()
+            recount = subprocess.run([sys.executable, "scripts/verify_metrics.py"], cwd=copy,
+                                     capture_output=True, text=True).returncode == 0 if wrote else False
+            warned = warning is None or any(warning in line and "WARN " in line for line in run.stdout.splitlines())
+            ok = wrote and recount and warned
             problems += not ok
-            print(f"  {'ok  ' if ok else 'MISS'}  Data dictionary rule broken: {name} "
-                  f"{'flagged as expected' if ok else 'NOT FLAGGED'}")
+            detail = "CSV written, recount matches" + (f", {warning} warned" if warning else "")
+            if not ok:
+                detail = f"CSV written={wrote}, recount matches={recount}, warning fired={warned}"
+            print(f"  {'ok  ' if ok else 'MISS'}  Probe: {title}: {detail}")
 
     build(ROOT)  # leave a clean warehouse behind
     print(f"\n{'All negative tests behaved as expected.' if not problems else f'{problems} problem(s).'}")

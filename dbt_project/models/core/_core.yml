@@ -16,10 +16,17 @@ models:
               config:
                 severity: warn   # Known quirk: bookings for clinic C999.
       - name: timezone
+        description: Null for unknown clinics and for known clinics whose timezone is missing or invalid.
+      - name: is_shareable
+        description: The clinic gets its own sharing mart. False for unknown clinics, a missing timezone, or a schema name that collides.
         data_tests:
-          - not_null:
+          - expression_is_true:
+              name: known_clinics_are_shareable
+              arguments:
+                expression: "is_shareable"
               config:
                 where: is_known_clinic
+                severity: warn
 
   - name: fct_bookings
     description: >

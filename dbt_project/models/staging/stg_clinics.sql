@@ -1,5 +1,9 @@
--- One row per clinic. Light cleaning only: trim text, and keep one row per
--- clinic_id in case the file ever ships a duplicate (the unique test warns).
+-- One row per clinic. Trim text, upper-case the ID to match the events, and
+-- keep only a timezone the database recognises: an invalid or missing one
+-- becomes null, so the clinic's bookings drop out of the marts with a warning
+-- instead of stopping the run. timezone_raw keeps what the file said.
+-- If the file ever lists a clinic twice, one row is kept and the test on the
+-- source (tests/source_clinic_ids_are_unique.sql) warns.
 
 with source as (
     select * from {{ source('raw', 'clinics') }}
@@ -7,15 +11,26 @@ with source as (
 
 cleaned as (
     select
-        trim(cast(clinic_id as varchar))   as clinic_id,
-        trim(cast(clinic_name as varchar)) as clinic_name,
-        trim(cast(city as varchar))        as city,
-        trim(cast(state as varchar))       as state,
-        trim(cast(timezone as varchar))    as timezone
+        nullif(upper(trim(clinic_id)), '') as clinic_id,
+        nullif(trim(clinic_name), '')      as clinic_name,
+        nullif(trim(city), '')             as city,
+        nullif(upper(trim(state)), '')     as state,
+        nullif(trim(timezone), '')         as timezone_raw
     from source
-    where clinic_id is not null
+),
+
+valid_timezones as (
+    select name from pg_timezone_names()
 )
 
-select *
-from cleaned
-qualify row_number() over (partition by clinic_id order by clinic_name) = 1
+select
+    c.clinic_id,
+    c.clinic_name,
+    c.city,
+    c.state,
+    tz.name as timezone,
+    c.timezone_raw
+from cleaned as c
+left join valid_timezones as tz on tz.name = c.timezone_raw
+where c.clinic_id is not null
+qualify row_number() over (partition by c.clinic_id order by c.clinic_name, c.timezone_raw) = 1

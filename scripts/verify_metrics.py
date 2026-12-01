@@ -1,63 +1,88 @@
 #!/usr/bin/env python3
 """Recount clinic_daily_metrics from the raw CSVs, independently of dbt.
 
-This re-implements the business rules in plain Python (standard library only)
-and compares the result with output/clinic_daily_metrics.csv, cell by cell.
-Two implementations agreeing is much stronger evidence than one implementation
-passing its own tests.
+This re-implements the business rules in plain Python (standard library only) and compares the result with
+output/clinic_daily_metrics.csv, cell by cell. It proves the SQL implements
+the rules as written. It can't prove the rules are the right reading of the
+brief, because it was written from the same reading.
 
 Run after `python run.py`:  python scripts/verify_metrics.py
 """
 import csv
 import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTCOMES = {"cancelled", "arrived", "no_show"}
 
 
-def ts(value: str):
-    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+def ts(value):
+    """Parse an ISO 8601 timestamp, or return None if it's missing or malformed."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def expected_metrics():
+    tz = {}
     with open(ROOT / "data" / "clinics.csv", newline="") as f:
-        tz = {r["clinic_id"].strip(): ZoneInfo(r["timezone"].strip()) for r in csv.DictReader(f)}
+        for r in csv.DictReader(f):
+            clinic = (r["clinic_id"] or "").strip().upper()
+            if not clinic or clinic in tz:
+                continue
+            try:
+                tz[clinic] = ZoneInfo((r["timezone"] or "").strip())
+            except (ValueError, ZoneInfoNotFoundError):
+                tz[clinic] = None  # invalid timezone: the clinic can't be dated
 
-    # Deduplicate redelivered events on their payload, keeping the first received.
+    # Drop unusable rows, then deduplicate redelivered events on their payload,
+    # keeping the first received.
     events = {}
     with open(ROOT / "data" / "booking_events.csv", newline="") as f:
         for r in csv.DictReader(f):
-            key = (r["booking_id"], r["event_type"].strip().lower(), r["occurred_at"], r["appointment_start"])
-            if key not in events or ts(r["ingested_at"]) < ts(events[key]["ingested_at"]):
-                events[key] = r
+            r = {k: (v or "").strip() for k, v in r.items()}
+            r["clinic_id"] = r["clinic_id"].upper()
+            r["event_type"] = r["event_type"].lower()
+            occurred, appt = ts(r["occurred_at"]), ts(r["appointment_start"])
+            if not (r["booking_id"] and r["clinic_id"] and r["event_type"] and occurred):
+                continue
+            if r["appointment_start"] and appt is None:
+                continue
+            key = (r["booking_id"], r["event_type"], occurred, appt)
+            arrived = ts(r["ingested_at"]) or datetime.max.replace(tzinfo=timezone.utc)
+            if key not in events or (arrived, r["event_id"]) < events[key][0]:
+                events[key] = ((arrived, r["event_id"]), r)
 
     bookings = defaultdict(list)
-    for (booking_id, event_type, *_), r in events.items():
+    for (booking_id, event_type, *_), (_, r) in events.items():
         bookings[booking_id].append((event_type, r))
 
     groups = defaultdict(lambda: {"total": 0, "cancelled": 0, "arrived": 0, "no_show": 0, "lead": []})
+    far_future = datetime.max.replace(tzinfo=timezone.utc)
     for evs in bookings.values():
-        order = lambda e: (ts(e[1]["occurred_at"]), ts(e[1]["ingested_at"]), e[1]["event_id"])
-        evs.sort(key=order)
-        clinic = evs[0][1]["clinic_id"].strip()
+        evs.sort(key=lambda e: (ts(e[1]["occurred_at"]), ts(e[1]["ingested_at"]) or far_future, e[1]["event_id"]))
+        clinic = evs[0][1]["clinic_id"]
         schedule = [e for e in evs if e[0] in ("booked", "rescheduled") and e[1]["appointment_start"]]
-        if clinic not in tz or not schedule:
+        if not tz.get(clinic) or not schedule:
             continue
         appt = ts(schedule[-1][1]["appointment_start"])
-        outcomes = [e[0] for e in evs if e[0] in OUTCOMES]
         booked = [ts(e[1]["occurred_at"]) for e in evs if e[0] == "booked"]
 
         g = groups[(clinic, appt.astimezone(tz[clinic]).date().isoformat())]
         g["total"] += 1
+        outcomes = [e for e in evs if e[0] in OUTCOMES]
         if outcomes:
-            last = [e for e in evs if e[0] in OUTCOMES][-1]
-            outcome = last[0]
+            outcome = outcomes[-1][0]
             # A cancellation after the appointment started counts as a no-show.
-            if outcome == "cancelled" and ts(last[1]["occurred_at"]) > appt:
+            if outcome == "cancelled" and ts(outcomes[-1][1]["occurred_at"]) > appt:
                 outcome = "no_show"
             g[outcome] += 1
         if booked:

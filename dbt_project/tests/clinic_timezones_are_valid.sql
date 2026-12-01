@@ -1,5 +1,7 @@
--- Every clinic's timezone must be a real IANA name. An invalid one would
--- stop us placing that clinic's appointments on its calendar.
-select clinic_id, timezone
+-- Every clinic's timezone should be a real IANA name. Staging sets an invalid
+-- or missing one to null, which leaves that clinic's bookings out of the
+-- marts. This warns so the reference data gets fixed.
+{{ config(severity='warn') }}
+select clinic_id, timezone_raw
 from {{ ref('stg_clinics') }}
-where timezone not in (select name from pg_timezone_names())
+where timezone is null

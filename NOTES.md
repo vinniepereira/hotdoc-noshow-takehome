@@ -1,5 +1,13 @@
 # Notes
 
+## Summary
+
+- `python run.py` writes 536 rows for 12 clinics, 2 March to 26 April 2026. The network no-show rate is 8.0%.
+- Main judgement calls: dates in each clinic's own timezone; redelivered and late events handled by event time; cancellations after the appointment started counted as no-shows.
+- Unconfirmed: the late-cancellation rule (6.9% without it) needs the product team's agreement. Clinic `C999` is missing from `clinics.csv` and is left out.
+- A bad row never stops the run: it is quarantined or excluded, and a warning test counts it. Only checks that prove the output wrong fail the build.
+- Beyond the brief, by choice: one sharing mart per clinic, a test for every data dictionary rule, freshness checks, and a script that proves the tests catch what they claim to.
+
 ## How I approached it
 
 I profiled the event feed before writing any SQL, wrote each finding down as a rule, and gave every rule a test. Claude Code did most of the typing; I set the design, reviewed each decision, and checked the numbers against a second implementation.
@@ -9,9 +17,9 @@ The project follows Kimball dimensional modelling in four layers:
 | Layer | Models | Purpose |
 | --- | --- | --- |
 | Sources | `_sources.yml` | The two CSVs, declared only |
-| Staging | `stg_clinics`, `stg_booking_events` | Typed, trimmed, deduplicated rows |
+| Staging | `stg_clinics`, `base_booking_events`, `stg_booking_events`, `stg_booking_events_rejected` | Typed, trimmed, deduplicated rows; unusable rows quarantined with a reason |
 | Core | `dim_clinic`, `fct_bookings` | Clinic dimension, and an accumulating snapshot fact with one row per booking |
-| Marts | `clinic_daily_metrics`, plus `clinic_<id>.clinic_daily_metrics` | The network product mart, and one sharing mart per clinic |
+| Marts | `clinic_daily_metrics`, `clinic_mart_manifest`, plus `clinic_<id>.clinic_daily_metrics` | The network product mart, the list of shareable clinics, and one sharing mart per clinic |
 
 `fct_bookings` does the hard work once: it turns a stream of events into the current state of each booking. The mart then only groups and counts, which makes it easy to change when the requirements move.
 
@@ -19,7 +27,9 @@ The project follows Kimball dimensional modelling in four layers:
 
 Clinics should see only their own numbers. I chose one physical mart per clinic, each in its own schema. In BigQuery that becomes one dataset per clinic, shared through Analytics Hub, which is BigQuery's equivalent of a Snowflake data share and works at dataset level.
 
-- A post-hook on `clinic_daily_metrics` reads the clinic list from `dim_clinic` at run time and creates `clinic_<id>.clinic_daily_metrics` for each known clinic. A new clinic gets a mart on the next run without a code change, and a clinic that leaves has its schema dropped.
+- A post-hook on `clinic_mart_manifest` reads the shareable clinics from `dim_clinic` at run time and creates `clinic_<id>.clinic_daily_metrics` for each. It is a separate model from `clinic_daily_metrics`, so a sharing problem can't stop the graded output. A new clinic gets a mart on the next run without a code change.
+- A clinic is shareable when it is in `clinics.csv`, has a valid timezone, and its schema name is unique. Schema names keep only letters, digits and underscores, so an ID like `C-013` becomes `clinic_c_013`; two IDs that map to the same name get no mart and a warning.
+- Offboarding: the macro records the schemas it creates in `clinic_mart_registry` and drops only those, never another schema that happens to match `clinic_*`.
 - Each clinic mart keeps `clinic_id`, so tests can prove isolation:
   - `clinic_marts_contain_only_their_clinic`: every row belongs to the mart's clinic.
   - `clinic_marts_reconcile_to_network_mart`: the clinic marts stacked together equal the network mart for known clinics.
@@ -46,7 +56,9 @@ The post-hook sits outside dbt's lineage graph, which is the cost of generating 
 | Lead time | | Days from the first `booked` event to the latest appointment time, averaged over every booking on that date, including cancelled and open ones. A booking with no `booked` event has no lead time and is left out of the average. |
 | `patient_id` | | Kept in staging and `fct_bookings` for future analysis. It never reaches a mart, and a test enforces that. |
 
-Known, handled quirks are `warn` tests so a messy feed still builds but stays visible. Contract breaks, such as a duplicate key or counts that don't add up, are `error` tests. An `error` in staging makes dbt skip every model built from it, so bad data stops before it reaches a clinic.
+A bad row never stops the run. The source is read as text and typed with `try_cast`, so a malformed value becomes null instead of an error. Rows the model can't use (no booking, clinic or event type, or an unparseable event time) go to `stg_booking_events_rejected` with a reason. A clinic with a missing or invalid timezone stays in `dim_clinic` but drops out of the marts. Each case has a warning test. Only checks that prove the output wrong are errors: the grain, counts adding up, the reconciliation from `fct_bookings` to the mart, clinic isolation, and no patient columns. If the build still reports an error after the network mart exists, `run.py` writes the CSV and exits non-zero with a warning.
+
+Clinic IDs are trimmed and upper-cased in both files, so `c002` and `C002` are the same clinic. The model keeps full precision; `run.py` rounds the rate to 4 places and lead time to 2 when it writes the CSV.
 
 ### Data dictionary rules as tests
 
@@ -54,14 +66,15 @@ Every rule in the data dictionary has a test. In this dataset they all pass, exc
 
 | Rule in the data dictionary | Test | Severity |
 | --- | --- | --- |
-| `clinic_id` is unique | `unique_stg_clinics_clinic_id` | error |
+| `clinic_id` is unique | `source_clinic_ids_are_unique` checks the raw file, because staging keeps one row per clinic | warn |
 | Every clinic has a name, city and state | `not_null` on each | warn |
 | `state` is an Australian state or territory | `accepted_values_stg_clinics_state` | warn |
-| `timezone` is an IANA name | `clinic_timezones_are_valid` | error |
-| `event_id` is unique | `unique_stg_booking_events_event_id` | error |
-| `patient_id` is only set on `booked` events | `patient_id_set_on_booked_events` (error) and `patient_id_only_on_booked_events` (warn) | both |
+| `timezone` is an IANA name | `clinic_timezones_are_valid` | warn |
+| `event_id` is unique | `unique_stg_booking_events_event_id` | warn |
+| `patient_id` is only set on `booked` events | `patient_id_set_on_booked_events` and `patient_id_only_on_booked_events` | warn |
+| Timestamps can be read | `no_rejected_events` counts rows quarantined in `stg_booking_events_rejected` | warn |
 | `event_type` is one of five values | `accepted_values_stg_booking_events_event_type` | warn |
-| Timestamps are UTC, ISO 8601, with a `Z` suffix | `source_timestamps_are_utc_iso8601` checks the raw text, because the CSV reader would silently read a local time as UTC | warn |
+| Timestamps are UTC, ISO 8601, with a `Z` suffix | `source_timestamps_are_utc_iso8601` checks the raw text, because `try_cast` would silently read a local time as UTC | warn |
 | `ingested_at` is when ingestion received the event | `ingested_after_occurred` | warn |
 | `appointment_start` is set on `booked` and `rescheduled` events only | `appointment_start_set_on_scheduling_events` and `appointment_start_only_on_scheduling_events` | warn |
 | A booking starts with one `booked` event | `first_event_type` accepts only `booked`; `booked_event_count = 1` | warn |
@@ -86,14 +99,16 @@ The feed has no outages: every day from the first to the last ingestion has even
 - **Late cancellations.** The first build counted the 171 cancellations recorded after the appointment started as cancellations, because that's what the data said. In review I judged them a business-rule problem: patients shouldn't be able to cancel after the start, so they're now no-shows. The AI applied the data literally and didn't question whether the event itself made sense.
 - **Size of the late-event problem.** The first notes said ordering by `ingested_at` would misdate 319 bookings. That number compared only `rescheduled` events and ignored `booked` events that arrived late. Including both, 482 bookings get the wrong appointment time and 444 land on the wrong local date. I caught it when I asked for worked examples.
 - **Lifecycle tests that never ran.** The first version of the rule-breaking test put lifecycle violations in the same dataset as a `booked` event with no patient. That error made dbt skip the core models, so the lifecycle tests never ran and the script reported them as missed. The fix was to test them in a dataset that builds.
+- **One bad row stopped the whole run.** I designed row-level checks as errors ("bad data stops before it reaches a clinic"). An independent review added one bad row at a time to a copy of the data, and 8 of 9 probes produced no CSV at all: a `booked` event with no patient, a duplicate `event_id`, an empty or unparseable timestamp, a blank or misspelt timezone, and a clinic ID with a hyphen, which broke the per-clinic marts and took the graded model with it. The AI applied "fail closed" to cases it should have isolated. Bad rows are now quarantined or excluded with a warning, the sharing marts run in a separate model, and every probe is in `run_negative_tests.py`.
+- **The post-hook dropped any `clinic_*` schema.** In BigQuery that would let a model build delete datasets it didn't create. It now drops only schemas listed in its own registry.
 - **dbt wiring.** The custom `expression_is_true` test didn't accept the `column_name` argument dbt passes, and the post-hook and isolation tests needed `depends_on` hints because their `ref` calls run inside macros. dbt's own errors caught both.
 
 ## How I checked the numbers
 
 - `check_output.py` passes.
-- `scripts/verify_metrics.py` recounts every metric from the raw CSVs in plain Python, with no dbt or DuckDB, and compares all 536 rows cell by cell. All rows match.
-- 59 dbt tests run on every build: the data dictionary rules, grain, keys, count consistency, no-show rate bounds, a reconciliation from `fct_bookings` to the mart, freshness, clinic isolation and patient privacy.
-- `scripts/run_negative_tests.py` breaks a built warehouse on purpose (a row leaked to another clinic, a dropped row, a mart for an unknown clinic, a `patient_id` column) and checks that the matching test fails each time. It then runs the pipeline on a copy of the data with planted edge cases: an uppercase event type, a booking with no `booked` event, a cancel-then-arrive conflict, a late cancellation, an Adelaide appointment near midnight, and a clinic with no bookings. The build passes, the lifecycle warnings fire, and the recount still matches. Finally, it breaks each data dictionary rule in another copy of the data and checks that the matching test flags it.
+- `scripts/verify_metrics.py` recounts every metric from the raw CSVs in plain Python, with no dbt or DuckDB, and compares all 536 rows cell by cell. All rows match. It proves the SQL implements the rules as written. It can't prove the rules are the right reading of the brief, because it was written from the same reading. An independent reviewer's recount, written from the README alone, matched `total_bookings` and `avg_lead_time_days` on every row; `cancelled` and `no_shows` differ only by the late-cancellation rule.
+- 60 dbt tests run on every build: the data dictionary rules, grain, keys, count consistency, no-show rate bounds, a reconciliation from `fct_bookings` to the mart, freshness, clinic isolation and patient privacy.
+- `scripts/run_negative_tests.py` breaks a built warehouse on purpose (a row leaked to another clinic, a dropped row, a mart for an unknown clinic, a `patient_id` column) and checks that the matching test fails each time. It then runs the pipeline on a copy of the data with planted edge cases: an uppercase event type, a booking with no `booked` event, a cancel-then-arrive conflict, a late cancellation, an Adelaide appointment near midnight, and a clinic with no bookings. The build passes, the lifecycle warnings fire, and the recount still matches. Finally, it runs 17 one-row probes, each breaking one rule in a fresh copy of the data (a missing patient, a duplicate `event_id`, an empty or unparseable timestamp, a blank or misspelt timezone, a hyphen or quote in a clinic ID, two IDs that map to one schema name, a lower-case clinic ID, and others). Every run writes the CSV, the recount matches, and the matching warning fires.
 - I checked a daylight-saving case by hand: an appointment at 22:45 UTC on 5 April 2026 at an Adelaide clinic is 08:15 on 6 April local time, and the model dates it 6 April.
 
 ## What I'd do with another hour

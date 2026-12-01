@@ -24,9 +24,20 @@ models:
               config:
                 severity: warn   # The product covers Australian clinics only.
       - name: timezone
-        description: IANA timezone. Needed to place appointments on the clinic's calendar. Validity is checked by tests/clinic_timezones_are_valid.sql.
-        data_tests:
-          - not_null
+        description: >
+          IANA timezone, or null when the file's value is missing or invalid
+          (warned by tests/clinic_timezones_are_valid.sql). Needed to place
+          appointments on the clinic's calendar.
+
+  - name: stg_booking_events_rejected
+    description: Raw events the model can't use, with the reason. Nothing here reaches a mart.
+    data_tests:
+      - expression_is_true:
+          name: no_rejected_events
+          arguments:
+            expression: "false"
+          config:
+            severity: warn
 
   - name: stg_booking_events
     description: >
@@ -43,7 +54,13 @@ models:
     columns:
       - name: event_id
         description: Unique per the data dictionary. Redelivered copies get new IDs, so uniqueness alone doesn't catch duplicates.
-        data_tests: [not_null, unique]
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+          - unique:
+              config:
+                severity: warn   # Doesn't affect the metrics: dedup uses the event payload, not the ID.
       - name: booking_id
         data_tests: [not_null]
       - name: clinic_id
@@ -66,7 +83,11 @@ models:
       - name: occurred_at
         data_tests: [not_null]
       - name: ingested_at
-        data_tests: [not_null]
+        description: Used only to break ties and for freshness, so a missing value is a warning.
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
       - name: appointment_start
         description: Set on booked and rescheduled events only.
         data_tests:
@@ -88,7 +109,8 @@ models:
           - not_null:
               name: patient_id_set_on_booked_events
               config:
-                where: "event_type = 'booked'"   # Error: without it a booking can't be linked to a patient.
+                where: "event_type = 'booked'"
+                severity: warn   # No metric uses patient_id, so this mustn't stop the run.
           - expression_is_true:
               name: patient_id_only_on_booked_events
               arguments:

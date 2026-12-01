@@ -82,7 +82,8 @@ select
     case
         when o.outcome = 'cancelled' and o.outcome_at > s.appointment_start_utc
             then 'no_show'
-        else coalesce(o.outcome, 'open')
+        when o.outcome is null then 'open'
+        else o.outcome
     end                                                      as outcome,
     o.outcome                                                as recorded_outcome,
     o.outcome_at,

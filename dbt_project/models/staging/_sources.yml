@@ -2,14 +2,16 @@ version: 2
 
 sources:
   - name: raw
-    description: The CSV files in data/. See README.md for column definitions.
+    description: >
+      The CSV files in data/, read as text so a malformed value can never stop
+      the read. Staging does all typing. See README.md for column definitions.
     meta:
-      external_location: "read_csv('../data/{name}.csv', header = true, auto_detect = true)"
+      external_location: "read_csv('../data/{name}.csv', header = true, all_varchar = true)"
     tables:
       - name: clinics
         description: One row per clinic, as provided.
       - name: booking_events
-        loaded_at_field: ingested_at
+        loaded_at_field: "try_cast(ingested_at as timestamptz)"
         config:
           freshness:
             warn_after: {count: 6, period: hour}

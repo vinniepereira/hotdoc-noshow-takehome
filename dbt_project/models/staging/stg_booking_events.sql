@@ -1,30 +1,17 @@
--- One row per distinct booking event.
+-- One row per distinct, usable booking event.
 --
 -- Cleaning rules (see NOTES.md for the reasoning):
---   * Cast timestamps explicitly to UTC timestamptz, so we don't rely on CSV
---     type sniffing for a dataset we haven't seen.
---   * Normalise event_type to lower case without surrounding spaces.
+--   * Typing, trimming and rejection happen in base_booking_events. Clinic IDs
+--     are upper-cased so 'c002' and 'C002' are the same clinic.
 --   * Deduplicate redelivered events. The feed sometimes sends the same event
 --     twice with a new event_id and a later ingested_at. We treat two rows as
 --     the same event when booking, type, occurred_at and appointment_start all
---     match, and keep the first one we received.
+--     match, and keep the first one we received (earliest ingested_at, then
+--     lowest event_id). A missing ingested_at sorts last.
 
-with source as (
-    select * from {{ source('raw', 'booking_events') }}
-),
-
-typed as (
-    select
-        trim(cast(event_id as varchar))                 as event_id,
-        trim(cast(booking_id as varchar))               as booking_id,
-        trim(cast(clinic_id as varchar))                as clinic_id,
-        nullif(trim(cast(patient_id as varchar)), '')   as patient_id,
-        lower(trim(cast(event_type as varchar)))        as event_type,
-        cast(occurred_at as timestamptz)                as occurred_at,
-        cast(ingested_at as timestamptz)                as ingested_at,
-        cast(appointment_start as timestamptz)          as appointment_start
-    from source
-    where booking_id is not null
+with usable as (
+    select * from {{ ref('base_booking_events') }}
+    where reject_reason is null
 ),
 
 deduplicated as (
@@ -33,10 +20,10 @@ deduplicated as (
         count(*) over (
             partition by booking_id, event_type, occurred_at, appointment_start
         ) as delivery_count
-    from typed
+    from usable
     qualify row_number() over (
         partition by booking_id, event_type, occurred_at, appointment_start
-        order by ingested_at, event_id
+        order by ingested_at nulls last, event_id
     ) = 1
 )
 
