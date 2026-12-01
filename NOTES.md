@@ -93,6 +93,8 @@ The feed has no outages: every day from the first to the last ingestion has even
 
 ## Where the AI got it wrong, and how I caught it
 
+The full session with the agent, including every prompt, decision and tool call, is in [`transcripts/build-session.md`](transcripts/build-session.md). Long tool output is shortened there.
+
 - **Late-event count.** The first profile used pandas `.dt.days > 1`, which counts events two or more whole days late, and reported 782. Re-profiling in DuckDB with a 24-hour interval gave 1,120.
 - **The unknown clinic.** The first plan said `C999` would stay in the network mart. It can't: the clinic has no timezone, so its bookings have no correct local date. It now sits in the core layer as an unknown member and is excluded from the marts.
 - **Duplicates read as conflicts.** The first profile reported 84 bookings with two `booked` events and 73 with two outcomes, which looked like conflicting lifecycles. Comparing payloads showed every case was a redelivery of the same event. The model still handles real conflicts, and I tested that with planted rows.
