@@ -5,8 +5,12 @@
 --   * appointment_start_utc: the appointment_start on the latest booked or
 --     rescheduled event by occurred_at (ingested_at breaks ties). We order by
 --     occurred_at, not ingested_at, because some events arrive weeks late.
---   * outcome: the latest outcome event by the same ordering. Bookings with no
---     outcome yet are 'open'. They still count as bookings.
+--   * recorded_outcome: the latest outcome event by the same ordering.
+--   * outcome: recorded_outcome, except that a cancellation recorded after the
+--     appointment had started counts as a no_show. Patients shouldn't be able
+--     to cancel an appointment that has already started, so we treat these as
+--     missed appointments. To confirm with the product team (NOTES.md).
+--     Bookings with no outcome yet are 'open'. They still count as bookings.
 --   * appointment_date: the appointment's calendar date in the clinic's own
 --     timezone. Null when the clinic's timezone is unknown.
 --   * patient_id stays in this internal layer only. It never reaches a mart.
@@ -73,9 +77,14 @@ select
         when c.timezone is not null and s.appointment_start_utc is not null
             then cast(timezone(c.timezone, s.appointment_start_utc) as date)
     end                                                      as appointment_date,
-    coalesce(o.outcome, 'open')                              as outcome,
+    case
+        when o.outcome = 'cancelled' and o.outcome_at > s.appointment_start_utc
+            then 'no_show'
+        else coalesce(o.outcome, 'open')
+    end                                                      as outcome,
+    o.outcome                                                as recorded_outcome,
     o.outcome_at,
-    (o.outcome = 'cancelled' and o.outcome_at > s.appointment_start_utc)
+    coalesce(o.outcome = 'cancelled' and o.outcome_at > s.appointment_start_utc, false)
                                                              as is_cancelled_after_start,
     (epoch(s.appointment_start_utc) - epoch(b.first_booked_at)) / 86400.0
                                                              as lead_time_days,

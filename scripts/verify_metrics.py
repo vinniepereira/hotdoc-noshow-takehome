@@ -54,7 +54,12 @@ def expected_metrics():
         g = groups[(clinic, appt.astimezone(tz[clinic]).date().isoformat())]
         g["total"] += 1
         if outcomes:
-            g[outcomes[-1]] += 1
+            last = [e for e in evs if e[0] in OUTCOMES][-1]
+            outcome = last[0]
+            # A cancellation after the appointment started counts as a no-show.
+            if outcome == "cancelled" and ts(last[1]["occurred_at"]) > appt:
+                outcome = "no_show"
+            g[outcome] += 1
         if booked:
             g["lead"].append((appt - min(booked)).total_seconds() / 86400)
 

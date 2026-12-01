@@ -84,7 +84,7 @@ models:
               config:
                 severity: warn
       - name: is_cancelled_after_start
-        description: Cancelled after the appointment had started. Possibly a no-show recorded as a cancellation.
+        description: Cancelled after the appointment had started. Counted as a no_show in outcome; recorded_outcome keeps the original. Monitored because it points to a booking-app rule not being enforced.
         data_tests:
           - expression_is_true:
               arguments:
