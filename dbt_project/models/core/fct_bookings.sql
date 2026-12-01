@@ -30,6 +30,8 @@ booking_summary as (
         count(distinct clinic_id)                                        as clinic_id_count,
         arg_min(patient_id, occurred_at) filter (where event_type = 'booked') as patient_id,
         min(occurred_at) filter (where event_type = 'booked')            as first_booked_at,
+        arg_min(event_type, occurred_at)                                 as first_event_type,
+        max(occurred_at)                                                 as last_event_at,
         count(*) filter (where event_type = 'booked')                    as booked_event_count,
         count(*) filter (where event_type = 'rescheduled')               as reschedule_count,
         count(*) filter (where is_outcome_event)                         as outcome_event_count,
@@ -94,7 +96,9 @@ select
     b.distinct_outcome_count,
     b.redelivered_event_count,
     b.clinic_id_count,
-    s.scheduled_at > o.outcome_at                            as is_rescheduled_after_outcome
+    s.scheduled_at > o.outcome_at                            as is_rescheduled_after_outcome,
+    b.first_event_type,
+    coalesce(b.last_event_at > o.outcome_at, false)          as has_events_after_outcome
 from booking_summary as b
 left join clinics as c using (clinic_id)
 left join latest_schedule as s using (booking_id)

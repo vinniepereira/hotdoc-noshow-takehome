@@ -9,6 +9,7 @@ Build `clinic_daily_metrics`: one row per clinic per appointment date, as define
 ## Rules that are easy to get wrong
 
 - **Dates are clinic-local.** `appointment_date` is the date on the clinic's calendar. Convert `appointment_start` (UTC) with the clinic's IANA timezone before casting to a date. Adelaide is UTC+9:30 or +10:30, and daylight saving changes inside the data.
+- **Every data dictionary rule has a test.** See the table in NOTES.md; add a test when the dictionary gains a rule.
 - **Order events by `occurred_at`, never `ingested_at`.** Events can arrive weeks late. Use `ingested_at` only to break ties.
 - **The feed redelivers events with a new `event_id`.** Treat events with the same booking, type, `occurred_at` and `appointment_start` as one event.
 - **Count each booking once,** on the date of its latest appointment time.
@@ -33,6 +34,7 @@ Build `clinic_daily_metrics`: one row per clinic per appointment date, as define
   python run.py
   python check_output.py
   python scripts/verify_metrics.py   # independent recount in plain Python
+  python scripts/run_negative_tests.py   # proves the safety and rule tests fail when they should
   ```
 - If you change a rule in SQL, change it in `scripts/verify_metrics.py` too, and record the decision in NOTES.md.
 - Commit in small steps with messages that say why.

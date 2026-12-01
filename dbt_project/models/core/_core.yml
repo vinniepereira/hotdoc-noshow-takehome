@@ -83,6 +83,22 @@ models:
                 expression: "not is_rescheduled_after_outcome"
               config:
                 severity: warn
+      - name: first_event_type
+        description: The lifecycle starts with a booked event.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [booked]
+              config:
+                severity: warn
+      - name: has_events_after_outcome
+        description: The lifecycle ends with the outcome. Any later event is out of order.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "not has_events_after_outcome"
+              config:
+                severity: warn
       - name: is_cancelled_after_start
         description: Cancelled after the appointment had started. Counted as a no_show in outcome; recorded_outcome keeps the original. Monitored because it points to a booking-app rule not being enforced.
         data_tests:

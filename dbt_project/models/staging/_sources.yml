@@ -9,6 +9,11 @@ sources:
       - name: clinics
         description: One row per clinic, as provided.
       - name: booking_events
+        loaded_at_field: ingested_at
+        config:
+          freshness:
+            warn_after: {count: 6, period: hour}
+            error_after: {count: 24, period: hour}
         description: >
           One row per event in a booking's life, as received. Known to contain
           redelivered events (same payload, new event_id), conflicting outcomes,
