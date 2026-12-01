@@ -1,0 +1,15 @@
+version: 2
+
+sources:
+  - name: raw
+    description: The CSV files in data/. See README.md for column definitions.
+    meta:
+      external_location: "read_csv('../data/{name}.csv', header = true, auto_detect = true)"
+    tables:
+      - name: clinics
+        description: One row per clinic, as provided.
+      - name: booking_events
+        description: >
+          One row per event in a booking's life, as received. Known to contain
+          redelivered events (same payload, new event_id), conflicting outcomes,
+          late-arriving events and clinic IDs missing from clinics.

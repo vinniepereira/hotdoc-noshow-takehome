@@ -1,13 +1,29 @@
--- Stub so the project builds before you start. Replace it with your model.
--- Keep the model name, the grain (one row per clinic per appointment_date)
--- and these column names. Definitions are in README.md.
+-- Network-wide product mart: one row per clinic per local appointment date.
+-- This is the contract in README.md. The per-clinic sharing marts are copies
+-- of this table split by clinic (see macros/create_clinic_marts.sql).
+--
+-- Only bookings we can place on a clinic's calendar are included: the clinic
+-- must be known (so we have its timezone) and the booking must have an
+-- appointment time. Excluded bookings are counted by a warning test.
+
+with bookings as (
+    select *
+    from {{ ref('fct_bookings') }}
+    where appointment_date is not null
+)
+
 select
-    cast(null as varchar) as clinic_id,
-    cast(null as date)    as appointment_date,
-    cast(null as integer) as total_bookings,
-    cast(null as integer) as cancelled,
-    cast(null as integer) as attended,
-    cast(null as integer) as no_shows,
-    cast(null as double)  as no_show_rate,
-    cast(null as double)  as avg_lead_time_days
-where false
+    clinic_id,
+    appointment_date,
+    count(*)                                         as total_bookings,
+    count(*) filter (where outcome = 'cancelled')    as cancelled,
+    count(*) filter (where outcome = 'arrived')      as attended,
+    count(*) filter (where outcome = 'no_show')      as no_shows,
+    round(
+        count(*) filter (where outcome = 'no_show')
+        / nullif(count(*) filter (where outcome in ('arrived', 'no_show')), 0),
+        4
+    )                                                as no_show_rate,
+    round(avg(lead_time_days), 2)                    as avg_lead_time_days
+from bookings
+group by clinic_id, appointment_date
